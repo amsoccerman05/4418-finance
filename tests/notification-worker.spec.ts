@@ -109,3 +109,33 @@ test('Hub audience is rechecked after preparation as well as account resolution'
  await processBatch(s,'sender',async()=>{sends++;return {outcome:'sent'};});
  expect(checks).toBe(2);expect(sends).toBe(0);expect(outcomes[0].outcome).toBe('skipped');
 });
+
+for(const role of ['admin_lead','project_lead','readonly'])for(const event of ['changes_requested','ready_for_school']){
+ test(`Finance review email uses live delivery eligibility: ${role} / ${event}`,async()=>{
+  const {resolveAccount,deliveryAllowed}=await import('../supabase/functions/finance-notifications/account');
+  const {s,outcomes}=store();
+  const allowed=role!=='readonly';
+  s.claim=async()=>[{...n,source:'finance',event}];
+  const api=async(path:string,body?:unknown)=>{
+   if(path==='/auth/v1/admin/users/student')return {email:'test@example.invalid',email_confirmed_at:'now'};
+   if(path.startsWith('/rest/v1/profiles?'))return [{active:true,role}];
+   if(path==='/rest/v1/rpc/finance_notification_delivery_allowed'){
+    expect(body).toEqual({notification_id:n.id,token:n.lease_token});
+    return allowed;
+   }
+   throw Error('Unexpected API');
+  };
+  s.account=(id,notification)=>resolveAccount(api,id,notification);
+  s.allowed=notification=>deliveryAllowed(api,notification);
+  const emails:Email[]=[];
+  await processBatch(s,'sender',async email=>{emails.push(email);return {outcome:'sent'};});
+  expect(emails).toHaveLength(allowed?1:0);
+  if(allowed){
+   expect(emails[0].to).toEqual(['test@example.invalid']);
+   expect(emails[0].text).toContain('#po/'+n.entity_id);
+   if(event==='changes_requested')expect(emails[0].text).toContain(n.payload.explanation);
+   else expect(emails[0].subject).toContain('approved');
+  }
+  expect(outcomes).toEqual(allowed?[{outcome:'sent'}]:[{outcome:'skipped',error_code:'recipient_no_longer_eligible'}]);
+ });
+}
