@@ -334,6 +334,17 @@ a {
 .po-next-step { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px; margin: 16px 0; border: 1px solid var(--suite-border); border-left: 4px solid var(--suite-primary); border-radius: var(--radius-card); background: var(--suite-info-bg); }
 .po-next-step h2 { margin: 0 0 6px; font-size: 17px; }
 .po-next-step p { margin: 0; }
+.po-review-summary { margin: 8px 0; }
+.po-review-note { border: 1px solid var(--suite-border); border-left: 4px solid var(--suite-primary); border-radius: var(--radius-card); padding: 14px 16px; margin: 0 0 16px; background: var(--suite-info-bg); }
+.po-review-note h2, .po-review-diff h2 { margin: 0 0 8px; font-size: 17px; }
+.po-review-note p, .po-review-diff dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.po-review-diff dl > div { border-top: 1px solid var(--suite-border); padding: 8px 0; }
+.po-review-diff dt { font-weight: 700; }
+.po-review-diff dd { margin: 4px 0 0; }
+.po-review-diff dd small { display: inline-block; min-width: 3rem; color: var(--suite-muted); }
+.po-review-email { margin: 16px 0; }
+.po-review-email li { margin-bottom: 8px; }
+.po-review-email li small { display: block; color: var(--suite-muted); }
 .po-next-step button { flex-shrink: 0; }
 .po-next-step-inline { color: var(--suite-muted); font-size: 13px; font-weight: 600; }
 .po-back-results { margin-bottom: 12px; }

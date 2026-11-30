@@ -55,7 +55,7 @@ export function poNextStep(d: Data, p: PO): PONextStep {
     case "changes_requested":
       return owner ? {
         title: "Update and resubmit this request",
-        description: "Read the requested changes below, update the Google Sheet and purchase order, then resubmit for both approvals.",
+        description: "Use the reviewer’s note below to update the Google Sheet and purchase order, then resubmit for both approvals.",
         target: "owner-actions",
         actionLabel: "Review request actions",
       } : {
