@@ -6,6 +6,8 @@ import {loadBudget} from './budget-service';
 import {AuthSurface} from './AuthSurface';
 import { SuiteHeader } from './SuiteHeader';
 import { poNextStep, selfApprovalGuidance, closedSeasonGuidance } from "./po-next-step";
+import { pendingApprovalLabels, reviewerChangeRequest, revisionChanges } from "./po-review";
+import { POReviewEmailStatus } from "./POReviewEmailStatus";
 import { poListContextStore, emptyPOListContext, type POListContext } from "./po-list-context";
 import { createPOEditorGuard, preservesPOEditor, poFormSnapshot } from './po-editor-guard';
 import {
@@ -796,6 +798,7 @@ function POForm({
   const saving = useRef(false);
   const mounted = useRef(false);
   const [sheet, setSheet] = useState(po?.sheet_url || "");
+  const changeRequest = po ? reviewerChangeRequest(data, po) : null;
   useEffect(() => {
     mounted.current = true;
     initial.current = poFormSnapshot(formRef.current!);
@@ -831,11 +834,19 @@ function POForm({
           } finally {
             saving.current = false;
           }
-        }, "Draft saved. Submit it when the Google Sheet is ready.");
+        }, changeRequest || po?.status === "changes_requested"
+          ? "Edits saved. Select Resubmit for approval when ready."
+          : "Draft saved. Submit it when the Google Sheet is ready.");
       }}
     >
       {!canChangePOs(data) && <p role="status">Your account is now read-only. Your unsaved text is kept here; keep this window open to copy it, or discard it when ready. Saving is unavailable.</p>}
-      {canChangePOs(data) && <p className="po-draft-help">Save a draft before leaving. Resume it from Purchase orders by opening the draft and choosing <strong>Resume draft</strong>. Nothing is submitted for approval automatically.</p>}
+      {changeRequest && <section className="po-review-note" aria-label="Requested changes">
+        <strong>Reviewer’s note</strong>
+        <p>{changeRequest.explanation || "No note was recorded."}</p>
+      </section>}
+      {canChangePOs(data) && (changeRequest || po?.status === "changes_requested"
+        ? <p className="po-draft-help">Update the Google Sheet and request details, then save. On the next screen, select <strong>Resubmit for approval</strong>.</p>
+        : <p className="po-draft-help">Save a draft before leaving. Resume it from Purchase orders by opening the draft and choosing <strong>Resume draft</strong>. Nothing is submitted for approval automatically.</p>)}
       <label>
         Google Sheet URL
         <input
@@ -912,8 +923,7 @@ function POForm({
         />
       </details>
       <p className="muted">
-        Keep line items in the Google Sheet. Saving edits returns this PO to
-        Saved as a draft. Submitting again requires both approvals.
+        Keep line items in the Google Sheet. Saving edits stores a draft. Resubmitting requires both approvals.
       </p>
       <div className="po-draft-actions">
         <span role="status">{dirty ? "Unsaved changes" : "No unsaved changes"}</span>
@@ -943,6 +953,10 @@ function Detail({
   const owner = writable && (p.requester_id === d.context.profile.id || d.context.is_admin);
   const locked = ["cancelled", "submitted_to_school", "received"].includes(p.status);
   const nextStep = poNextStep(d, p);
+  const changeRequest = reviewerChangeRequest(d, p);
+  const showChangeRequest = p.status === "changes_requested" || !!changeRequest;
+  const pending = pendingApprovalLabels(d, p);
+  const changes = p.status === "awaiting_approval" && p.revision > 1 ? revisionChanges(d, p) : null;
   const goToNextStep = () => {
     if (!nextStep.target) return;
     const section = document.getElementById(nextStep.target);
@@ -963,10 +977,29 @@ function Detail({
         <strong>{money(p.amount)}</strong>
       </div>
       <Badge status={p.status} />
+      {p.status === "approved" && <p className="po-review-summary"><strong>Approved by the team</strong> · Not yet submitted to the school</p>}
+      {pending.length > 0 && <p className="po-review-summary"><strong>Still needed:</strong> {pending.join(" and ")}</p>}
       <section className="po-next-step" aria-labelledby="po-next-step-heading">
         <div><h2 id="po-next-step-heading">{nextStep.title}</h2><p>{nextStep.description}</p></div>
-        {nextStep.target && nextStep.actionLabel && <button className="secondary" onClick={goToNextStep}>{nextStep.actionLabel}</button>}
+        {!showChangeRequest && nextStep.target && nextStep.actionLabel && <button className="secondary" onClick={goToNextStep}>{nextStep.actionLabel}</button>}
       </section>
+      {showChangeRequest && <section className="po-review-note" aria-labelledby="po-review-note-heading">
+        <h2 id="po-review-note-heading">Requested changes</h2>
+        {changeRequest && <small>{name(changeRequest.actor_id)} · {label(changeRequest.slot)} · {when(changeRequest.acted_at)}</small>}
+        <p>{changeRequest?.explanation || "No reviewer note is available."}</p>
+        {owner && <button className="primary" type="button" onClick={edit}>Edit &amp; resubmit</button>}
+      </section>}
+      {p.status === "awaiting_approval" && p.revision > 1 && <section className="panel po-review-diff" aria-labelledby="po-review-diff-heading">
+        <h2 id="po-review-diff-heading">What changed since the last submission</h2>
+        {changes === null ? <p>The previous Finance details are unavailable to compare.</p> : changes.length === 0
+          ? <p>No Finance details changed.</p> :
+          <dl>{changes.map(change => <div key={change.label}>
+            <dt>{change.label}</dt>
+            <dd><small>Before</small> {change.before || "Not set"}</dd>
+            <dd><small>Now</small> {change.after || "Not set"}</dd>
+          </div>)}</dl>}
+        <p className="muted">This compares Finance details only. Open the Google Sheet to review line items.</p>
+      </section>}
       <p>
         Submitted for approval: {when(p.submitted_at)}
         {p.needed_by && <> · Needed by {p.needed_by}</>}
@@ -1200,6 +1233,7 @@ function Detail({
           </form>
         ) : <p>Waiting for a designated school submitter or mentor/admin to confirm receipt.</p>}
       </section>}
+      {d.context.profile.role === "mentor" && <POReviewEmailStatus id={p.id} />}
       <section className="panel">
         <h2>Activity History</h2>
         {d.history

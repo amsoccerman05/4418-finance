@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 const firstUser = '00000000-0000-0000-0000-000000000001';
 const otherUser = '00000000-0000-0000-0000-000000000002';
 const contextKey = '4418-finance-po-list-v1';
-async function fixture(page: Page, signedIn = true, canCreate = true) {
+async function fixture(page: Page, signedIn = true, canCreate = true, allowReviewEdits = false) {
   let userId = firstUser;
   let token = 0;
   const user = () => ({ id: userId, aud: 'authenticated', email: 'fixture@example.invalid', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' });
@@ -17,6 +17,10 @@ async function fixture(page: Page, signedIn = true, canCreate = true) {
     school_submitted_at: null, school_submitted_by: null, received_at: null, received_by: null,
   }));
   const profile = { role: 'student', capabilities: [] as string[] };
+  const approvals: Record<string, unknown>[] = [];
+  const revisions: Record<string, unknown>[] = [];
+  const reviewEmails: Record<string, unknown>[] = [];
+  const emailRequests: unknown[] = [];
   await page.route('https://finance-test.supabase.invalid/**', async route => {
     const path = new URL(route.request().url()).pathname;
     let result: any = [];
@@ -27,13 +31,30 @@ async function fixture(page: Page, signedIn = true, canCreate = true) {
     };
     else if (path.endsWith('/finance_budget_context')) result = { can_manage: false };
     else if (path.endsWith('/finance_purchase_orders')) result = orders;
-    else if (path.endsWith('/finance_mutate')) { calls.push(route.request().postDataJSON()); throw new Error('Navigation tests must not mutate purchase orders'); }
+    else if (path.endsWith('/finance_po_approvals')) result = approvals;
+    else if (path.endsWith('/finance_po_revisions')) result = revisions;
+    else if (path.endsWith('/finance_po_review_email_status')) { emailRequests.push(route.request().postDataJSON()); result = reviewEmails; }
+    else if (path.endsWith('/finance_mutate')) {
+      const request = route.request().postDataJSON();
+      calls.push(request);
+      if (!allowReviewEdits) throw new Error('Navigation tests must not mutate purchase orders');
+      const order = orders.find(o => o.id === request.p.id);
+      if (!order || request.p.version !== order.version) throw new Error('Missing current version');
+      if (request.action === 'edit' && order.status === 'changes_requested') {
+        order.amount = Number(request.p.amount); order.status = 'draft';
+      } else if (request.action === 'submit' && order.status === 'draft') {
+        order.revision++; order.status = 'awaiting_approval';
+        revisions.push({po_id:order.id,revision:order.revision,metadata:{...order,needed_by:null}});
+      } else throw new Error('Unexpected review mutation');
+      order.version++;
+      result = order.id;
+    }
     else if (path === '/auth/v1/token') result = session();
     else if (path === '/auth/v1/user') result = user();
     else if (path === '/auth/v1/logout') result = {};
     await route.fulfill({ json: result });
   });
-  return { calls, orders, profile, switchUser() { userId = otherUser; } };
+  return { calls, orders, profile, approvals, revisions, reviewEmails, emailRequests, switchUser() { userId = otherUser; } };
 }
 const dialog = (page: Page) => page.getByRole('dialog').first();
 const result = (page: Page, number: number) => page.getByRole('button', { name: new RegExp(`PO ${number} Robot supplier`) });
@@ -132,7 +153,7 @@ test('all PO states have a truthful summary beside navigation to their existing 
   profile.role = 'mentor';
   const states = [
     ['draft', 'Finish and submit this request', 'Review draft actions', 'owner-actions'],
-    ['changes_requested', 'Update and resubmit this request', 'Review request actions', 'owner-actions'],
+    ['changes_requested', 'Update and resubmit this request', '', ''],
     ['awaiting_approval', 'Review the Lead Coach approval with an override', 'Review approval', 'approval-po_approver'],
     ['approved', 'Send the approved Sheet to school', 'Review submission', 'school-submission'],
     ['submitted_to_school', 'Confirm delivery when everything arrives', 'Review receiving', 'receiving'],
@@ -157,6 +178,48 @@ test('all PO states have a truthful summary beside navigation to their existing 
     await expect(page).toHaveURL(/#orders$/);
   }
   expect(calls).toEqual([]);
+});
+
+test('PO review notes, revised details, remaining approval and mentor-only delivery status', async ({ page }) => {
+  await page.setViewportSize({width:390,height:850});
+  const {orders, profile, approvals, revisions, reviewEmails, emailRequests, calls} = await fixture(page,true,true,true);
+  const po = orders[0];
+  po.status = 'changes_requested'; po.revision = 1;
+  revisions.push({po_id:po.id,revision:1,metadata:{...po,needed_by:null}});
+  approvals.push({id:'change-1',po_id:po.id,revision:1,slot:'finance_approver',action:'changes_requested',actor_id:otherUser,acted_at:'2026-11-30T18:00:00Z',explanation:'Use the updated quote.'});
+  await page.goto(`/#po/${po.id}`);
+  await expect(dialog(page).getByRole('region',{name:'Requested changes'})).toContainText('Use the updated quote.');
+  await dialog(page).getByRole('button',{name:'Edit & resubmit'}).click();
+  await expect(dialog(page).getByRole('region',{name:'Requested changes'})).toContainText('Use the updated quote.');
+  await expect(dialog(page).getByLabel('Vendor',{exact:true})).toHaveValue(po.vendor);
+  await expect(dialog(page).getByText('Submitter email status')).toHaveCount(0);
+  expect(emailRequests).toEqual([]);
+  expect(calls).toEqual([]);
+  await dialog(page).getByLabel('Total amount (USD)').fill('105');
+  await dialog(page).getByRole('button',{name:'Save draft',exact:true}).click();
+  await expect(dialog(page).getByText('Edits saved. Select Resubmit for approval when ready.')).toBeVisible();
+  expect(calls.map(c => c.action)).toEqual(['edit']);
+  await dialog(page).getByRole('button',{name:'Resubmit for approval',exact:true}).click();
+  await expect(dialog(page).getByText('Still needed: Lead Coach and Finance Lead')).toBeVisible();
+  expect(calls.map(c => c.action)).toEqual(['edit','submit']);
+  approvals.push({id:'approval-2',po_id:po.id,revision:2,slot:'po_approver',action:'approved',actor_id:otherUser,acted_at:'2026-11-30T19:00:00Z'});
+  profile.role = 'mentor';
+  reviewEmails.push({event:'changes_requested',status:'skipped',revision:1,created_at:'2026-11-30T18:00:00Z',sent_at:null});
+  await page.goto(`/?review=2#po/${po.id}`);
+  await expect(dialog(page).getByText('Still needed: Finance Lead')).toBeVisible();
+  const diff = dialog(page).getByRole('region',{name:'What changed since the last submission'});
+  await expect(diff).toContainText('$125.00');
+  await expect(diff).toContainText('$105.00');
+  await expect(diff).toContainText('This compares Finance details only');
+  await expect(dialog(page).getByRole('region',{name:'Requested changes'})).toHaveCount(0);
+  await dialog(page).getByText('Submitter email status',{exact:true}).click();
+  await expect(dialog(page).getByText('Skipped',{exact:true})).toBeVisible();
+  expect(emailRequests).toEqual([{pid:po.id}]);
+
+  po.status = 'approved';
+  await page.goto(`/?review=3#po/${po.id}`);
+  await expect(dialog(page).getByText('Approved by the team · Not yet submitted to the school')).toBeVisible();
+  expect(calls.map(c => c.action)).toEqual(['edit','submit']);
 });
 
 test('account change cancels a not-yet-loaded purchase shortcut, including after reload', async ({ page }) => {
