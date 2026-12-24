@@ -77,3 +77,58 @@ test('Approval queue selected state is clear without changing filter behavior', 
   await expect(page.getByRole('button', { name: /Robot vendor/ })).toBeVisible();
   expect(calls).toEqual([]);
 });
+
+for (const width of [320, 768, 1440]) {
+  test(`PO design rhythm, focus and responsive actions ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    // This fixture is local-only: permit the dev entry point and mock API.
+    await page.route('**/*', route => {
+      const origin = new URL(route.request().url()).origin;
+      return ['http://127.0.0.1:4430', 'https://finance-test.supabase.invalid'].includes(origin)
+        ? route.fallback() : route.abort('blockedbyclient');
+    });
+    const { calls } = await financeFixture(page);
+    const order = {
+      id: '00000000-0000-0000-0000-000000000101', po_number: 42,
+      requester_id: 'student', area_id: 'area', vendor: 'FixtureVendor'.repeat(8),
+      amount: 1084.32, purpose: 'Fixture purpose', status: 'awaiting_approval',
+      revision: 1, version: 2, sheet_url: 'https://docs.google.com/spreadsheets/d/FixtureOnly/edit',
+      notes: '', school_reference: '', submitted_at: '2026-10-01T12:00:00Z',
+    };
+    await page.route('**/rest/v1/finance_purchase_orders*', route => route.fulfill({ json: [
+      order, { ...order, id: '00000000-0000-0000-0000-000000000102',
+        po_number: 43, status: 'received', school_reference: 'SyntheticReference'.repeat(8),
+        received_at: '2026-10-02T12:00:00Z' }
+    ] }));
+    await page.goto('/#orders');
+    const row = page.getByRole('button', {name: /PO 42/});
+    await expect(row).toBeVisible();
+    const minimumHeight = async (locator: import('@playwright/test').Locator) => {
+      await expect(locator).toBeVisible();
+      expect((await locator.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    };
+    await minimumHeight(page.getByLabel('Search', { exact: true }));
+    await minimumHeight(page.getByLabel('Status', { exact: true }));
+    await minimumHeight(page.getByRole('button', {name: /PO 43/}));
+    await page.keyboard.press('Tab');
+    await row.focus();
+    await expect(row).toBeFocused();
+    expect(await row.evaluate(el => getComputedStyle(el).outlineStyle)).toBe('solid');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await row.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', {name: order.vendor, exact: true})).toBeVisible();
+    await minimumHeight(dialog.getByRole('button', {name:'Approve & assign budget',exact:true}));
+    const reviewGrid = dialog.locator('.grid').last();
+    if (width <= 760) expect(await reviewGrid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(1);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await dialog.getByRole('button', {name:'Close',exact:true}).click();
+    await expect(row).toBeFocused();
+    await page.getByRole('button',{name:'New purchase order',exact:true}).click();
+    await minimumHeight(dialog.getByLabel('Google Sheet URL'));
+    await minimumHeight(dialog.getByRole('button',{name:'Save draft',exact:true}));
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await dialog.getByRole('button',{name:'Close',exact:true}).click();
+    expect(calls).toEqual([]); // Presentation checks never write a PO.
+  });
+}
